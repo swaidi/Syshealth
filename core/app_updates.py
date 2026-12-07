@@ -1,4 +1,4 @@
-"""Application updates: winget on Windows; apt, dnf and flatpak on Linux."""
+"""Application updates: winget on Windows; apt, dnf, flatpak and snap on Linux."""
 from __future__ import annotations
 
 import re
@@ -25,10 +25,10 @@ class UpdateItem:
 def manager_name() -> str:
     if IS_WINDOWS:
         return "winget" if shutil.which("winget") else ""
-    for m in ("apt", "dnf", "flatpak"):
-        if shutil.which("apt-get" if m == "apt" else m):
-            return m
-    return ""
+    found = [m for m in ("apt", "dnf", "flatpak", "snap") if shutil.which("apt-get" if m == "apt" else m)]
+    if "apt" in found and "dnf" in found:
+        found.remove("dnf")  # apt is used when both exist
+    return ", ".join(found[:-1]) + " and " + found[-1] if len(found) > 1 else "".join(found)
 
 
 # --------------------------------------------------------------------------- winget
@@ -96,6 +96,32 @@ def _flatpak_list() -> list[UpdateItem]:
     return items
 
 
+def parse_snap_table(text: str) -> dict[str, str]:
+    """{name: version} from the table printed by 'snap list' or 'snap refresh --list'.
+    'All snaps up to date.' (or any text without the Name header) gives an empty result."""
+    rows = {}
+    lines = [l for l in text.splitlines() if l.strip()]
+    if not lines or not lines[0].split()[:2] == ["Name", "Version"]:
+        return rows
+    for line in lines[1:]:
+        parts = line.split()
+        if len(parts) >= 2:
+            rows[parts[0]] = parts[1]
+    return rows
+
+
+def _snap_list() -> list[UpdateItem]:
+    if not shutil.which("snap"):
+        return []
+    rc, out = run_cmd(["snap", "refresh", "--list"], timeout=120)
+    pending = parse_snap_table(out)
+    if not pending:
+        return []
+    rc, out = run_cmd(["snap", "list"], timeout=60)
+    installed = parse_snap_table(out)
+    return [UpdateItem(name, name, installed.get(name, ""), version, "snap") for name, version in pending.items()]
+
+
 # --------------------------------------------------------------------------- public API
 def list_updates(log: LogFn = None) -> list[UpdateItem]:
     if IS_WINDOWS:
@@ -109,6 +135,7 @@ def list_updates(log: LogFn = None) -> list[UpdateItem]:
     elif shutil.which("dnf"):
         items += _dnf_list()
     items += _flatpak_list()
+    items += _snap_list()
     return items
 
 
@@ -134,16 +161,31 @@ def install(items: list[UpdateItem], log: LogFn, cancel: Optional[threading.Even
             else:
                 failed.append(f"{it.name}: exit code {rc}")
         return ok, failed
-    native = [it for it in items if it.source != "flatpak"]
+    native = [it for it in items if it.source not in ("flatpak", "snap")]
     flat = [it for it in items if it.source == "flatpak"]
+    snaps = [it for it in items if it.source == "snap"]
+    # system packages and snaps need administrator rights: one password prompt for both
+    cmds, counted = [], []
     if native:
         if shutil.which("apt-get"):
-            cmd = ["apt-get", "install", "--only-upgrade", "-y"] + [it.id for it in native]
+            cmds.append(["apt-get", "install", "--only-upgrade", "-y"] + [it.id for it in native])
         else:
-            cmd = ["dnf", "upgrade", "-y"] + [it.id for it in native]
-        rc, _ = run_stream(cmd if is_admin() else wrap_privileged([cmd]), log, cancel)
+            cmds.append(["dnf", "upgrade", "-y"] + [it.id for it in native])
+        counted += native
+    if snaps:
+        cmds.append(["snap", "refresh"] + [it.id for it in snaps])
+        counted += snaps
+    if cmds:
+        if is_admin():
+            rc = 0
+            for c in cmds:
+                rc, _ = run_stream(c, log, cancel)
+                if rc != 0:
+                    break
+        else:
+            rc, _ = run_stream(wrap_privileged(cmds), log, cancel)
         if rc == 0:
-            ok += len(native)
+            ok += len(counted)
         else:
             failed.append(f"Package manager exit code {rc}")
     for it in flat:
@@ -164,6 +206,8 @@ def install_all(log: LogFn, cancel: Optional[threading.Event]) -> int:
         cmds = [["apt-get", "update"], ["apt-get", "upgrade", "-y"]]
     else:
         cmds = [["dnf", "upgrade", "-y"]]
+    if shutil.which("snap"):
+        cmds.append(["snap", "refresh"])
     if is_admin():
         rc = 0
         for c in cmds:

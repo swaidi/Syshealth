@@ -43,7 +43,7 @@ Credit: A.T.Grep
 ### Tools
 | Page | What it does |
 |---|---|
-| App Updates | winget (Windows), apt / dnf / flatpak (Linux). Update selected or all. |
+| App Updates | winget (Windows), apt / dnf / flatpak / snap (Linux). Update selected or all. |
 | File Shredder | Overwrites files before deletion (1, 3 or 7 passes). |
 | VirusTotal | Checks a file's SHA-256 against 70+ engines (free API key). Only the hash is sent. |
 | Command Line | Cheat sheet with copy buttons; the same features from a terminal. |
