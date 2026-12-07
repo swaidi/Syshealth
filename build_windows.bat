@@ -7,8 +7,11 @@ if not defined VIRTUAL_ENV (
     call .venv\Scripts\activate.bat
 )
 python -m pip install -r requirements.txt || goto :error
-python -m PyInstaller --noconfirm --clean --onefile --windowed --icon assets\syshealth.ico --add-data assets:assets --name SysHealth main.py || goto :error
-python -m PyInstaller --noconfirm --clean --onefile --console --icon assets\syshealth.ico --name SysHealthCLI cli.py || goto :error
+REM File properties (publisher A.T.Grep, version) for the .exe files.
+python assets\make_version_info.py build_version_gui.txt SysHealth.exe "SysHealth" || goto :error
+python assets\make_version_info.py build_version_cli.txt SysHealthCLI.exe "SysHealth command line" || goto :error
+python -m PyInstaller --noconfirm --clean --onefile --windowed --version-file build_version_gui.txt --icon assets\syshealth.ico --add-data assets:assets --name SysHealth main.py || goto :error
+python -m PyInstaller --noconfirm --clean --onefile --console --version-file build_version_cli.txt --icon assets\syshealth.ico --name SysHealthCLI cli.py || goto :error
 copy /y CHEATSHEET.md dist\ >nul
 REM Checksums for the GitHub release; SysHealth uses them to verify downloaded updates.
 powershell -NoProfile -Command "Get-FileHash dist\SysHealth.exe, dist\SysHealthCLI.exe -Algorithm SHA256 | ForEach-Object { $_.Hash.ToLower() + '  ' + (Split-Path $_.Path -Leaf) } | Set-Content -Encoding ascii dist\SHA256SUMS-windows.txt" || goto :error
