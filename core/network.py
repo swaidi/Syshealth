@@ -273,21 +273,9 @@ def run_checks(log=None) -> list[Check]:
         checks.append(Check("Proxy", INFO if proxy else OK, f"Proxy variable set: {proxy}" if proxy else
                             "No proxy environment variable."))
 
-    # Firewall
-    if IS_WINDOWS:
-        rows = ps_json("Get-NetFirewallProfile | Select-Object Name, Enabled")
-        off = [r.get("Name") for r in rows if not r.get("Enabled")]
-        if rows:
-            checks.append(Check("Firewall", WARN if off else OK,
-                                f"Disabled for: {', '.join(off)}" if off else "Enabled for all profiles.",
-                                "enable_firewall" if off else None))
-    else:
-        active_fw = [svc for svc in ("ufw", "firewalld")
-                     if shutil.which("systemctl") and run_cmd(["systemctl", "is-active", svc])[1].strip() == "active"]
-        has_ufw = bool(shutil.which("ufw"))
-        checks.append(Check("Firewall", OK if active_fw else WARN,
-                            f"Active: {', '.join(active_fw)}" if active_fw else "No active firewall service detected.",
-                            None if active_fw or not has_ufw else "enable_firewall"))
+    # Firewall: the same check and severity as the Security page
+    from . import firewall
+    checks.append(firewall.check())
 
     # Hosts file
     entries = _hosts_entries()
@@ -335,13 +323,12 @@ def get_fixes() -> dict[str, Fix]:
                 [[netsh, "winhttp", "reset", "proxy"]], admin=True),
             Fix("disable_user_proxy", "Disable user proxy", "Turns off the proxy in Windows Internet Settings.",
                 python_fn=_disable_user_proxy),
-            Fix("enable_firewall", "Enable Windows Firewall", "Turns the firewall on for all profiles.",
-                [[netsh, "advfirewall", "set", "allprofiles", "state", "on"]], admin=True),
             Fix("reset_stack", "Full network reset", "Flushes DNS and resets Winsock and TCP/IP. "
                 "Restart the computer afterwards.",
                 [[ipconfig, "/flushdns"], [netsh, "winsock", "reset"], [netsh, "int", "ip", "reset"]],
                 admin=True, reboot=True),
-            Fix("open_hosts", "Open hosts file", "Opens the hosts file for review.", python_fn=_open_hosts),
+            Fix("open_hosts", "Open hosts file", "Opens the hosts file for review.", python_fn=_open_hosts,
+                for_check="Hosts file"),
         ]
     else:
         flush = [["resolvectl", "flush-caches"]] if shutil.which("resolvectl") else []
@@ -352,8 +339,9 @@ def get_fixes() -> dict[str, Fix]:
                 [["nmcli", "networking", "off"], ["nmcli", "networking", "on"]]),
             Fix("reset_stack", "Restart network service", "Restarts NetworkManager.",
                 [["systemctl", "restart", "NetworkManager"]], admin=True),
-            Fix("enable_firewall", "Enable UFW firewall", "Enables the Uncomplicated Firewall.",
-                [["ufw", "enable"]], admin=True),
-            Fix("open_hosts", "Open hosts file", "Opens /etc/hosts for review.", python_fn=_open_hosts),
+            Fix("open_hosts", "Open hosts file", "Opens /etc/hosts for review.", python_fn=_open_hosts,
+                for_check="Hosts file"),
         ]
+    from . import firewall
+    fixes.append(firewall.fix())
     return {f.id: f for f in fixes if f.commands or f.python_fn}

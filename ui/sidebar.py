@@ -5,6 +5,7 @@ Colors come from ui/theme.py tokens: sidebar, nav_header, nav_hover, nav_selecte
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import ttk
 from typing import Callable
 
 
@@ -27,6 +28,11 @@ class Sidebar(tk.Frame):
         self.footer = tk.Label(self, text=footer, bd=0, pady=8)
         self.footer.pack(side=tk.BOTTOM, fill=tk.X)
         self.canvas = tk.Canvas(self, bd=0, highlightthickness=0, takefocus=1)
+        # A scroll bar appears only when the window is too short to show every page, so the last items are
+        # clearly reachable instead of looking cut off behind the version label.
+        self.sb = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self.canvas.yview)
+        self._sb_shown = False
+        self.canvas.configure(yscrollcommand=self._on_scroll)
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self.inner = tk.Frame(self.canvas, bd=0)
         self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
@@ -64,6 +70,16 @@ class Sidebar(tk.Frame):
                 self.keys.append(key)
 
     # ------------------------------------------------------------------ behaviour
+    def _on_scroll(self, first: str, last: str) -> None:
+        self.sb.set(first, last)
+        need = float(first) > 0.0 or float(last) < 1.0
+        if need and not self._sb_shown:
+            self.sb.pack(side=tk.RIGHT, fill=tk.Y, before=self.canvas)
+            self._sb_shown = True
+        elif not need and self._sb_shown:
+            self.sb.pack_forget()
+            self._sb_shown = False
+
     def _wheel(self, event) -> None:
         if self.inner.winfo_height() > self.canvas.winfo_height():
             self.canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units")

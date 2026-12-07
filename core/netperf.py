@@ -25,6 +25,16 @@ PROVIDERS = {
     "OpenDNS": ["208.67.222.222", "208.67.220.220"],
     "Cloudflare Family (blocks malware and adult)": ["1.1.1.3", "1.0.0.3"],
 }
+# IPv6 addresses of the same services. Set together with IPv4: otherwise lookups over IPv6 keep going to the
+# router's DNS and the switch only half works.
+PROVIDERS_V6 = {
+    "Cloudflare": ["2606:4700:4700::1111", "2606:4700:4700::1001"],
+    "Google": ["2001:4860:4860::8888", "2001:4860:4860::8844"],
+    "Quad9 (blocks malware)": ["2620:fe::fe", "2620:fe::9"],
+    "OpenDNS": ["2620:119:35::35", "2620:119:53::53"],
+    "Cloudflare Family (blocks malware and adult)": ["2606:4700:4700::1113", "2606:4700:4700::1003"],
+}
+BLOCKS_MALWARE = {"Quad9 (blocks malware)", "Cloudflare Family (blocks malware and adult)"}
 TEST_NAMES = ["google.com", "microsoft.com", "wikipedia.org", "amazon.com", "github.com", "apple.com"]
 SPEED_HOST = "speed.cloudflare.com"
 
@@ -62,7 +72,8 @@ def current_dns_servers() -> list[str]:
         servers = []
         if shutil.which("resolvectl"):
             rc, out = run_cmd(["resolvectl", "dns"])
-            servers = re.findall(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", out)
+            servers = [tok for line in out.splitlines() for tok in line.split(":", 1)[-1].split()
+                       if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F:]*:[0-9a-fA-F:]+", tok)]
         if not servers:
             try:
                 with open("/etc/resolv.conf", encoding="utf-8") as fh:
@@ -75,6 +86,33 @@ def current_dns_servers() -> list[str]:
             seen.add(s)
             out.append(s)
     return out
+
+
+def provider_of(servers: list[str]) -> str:
+    """Name of the DNS service the given servers belong to, or '' (for example the router)."""
+    for name in PROVIDERS:
+        if any(s in PROVIDERS[name] or s in PROVIDERS_V6.get(name, []) for s in servers):
+            return name
+    return ""
+
+
+def describe_current() -> str:
+    servers = current_dns_servers()
+    if not servers:
+        return "Current DNS: unknown"
+    name = provider_of(servers)
+    return f"Current DNS: {', '.join(servers)}" + (f"  ({name})" if name else "  (automatic, from your router)")
+
+
+def recommend(results: list[dict]) -> Optional[dict]:
+    """Fastest service with no failures; on a near tie (within 10 ms) one that blocks malware is preferred."""
+    ok = [r for r in results if r["median_ms"] is not None and r["failures"] == 0]
+    if not ok:
+        return None
+    best = min(r["median_ms"] for r in ok)
+    close = [r for r in ok if r["median_ms"] <= best + 10]
+    close.sort(key=lambda r: (r["provider"] not in BLOCKS_MALWARE, r["median_ms"]))
+    return close[0]
 
 
 def benchmark(log: LogFn = None, cancel: Optional[threading.Event] = None) -> list[dict]:
@@ -127,19 +165,27 @@ def set_dns_fix(provider: Optional[str]) -> Fix:
     if IS_WINDOWS:
         alias = conn.replace("'", "''")
         if servers:
-            ps = f"Set-DnsClientServerAddress -InterfaceAlias '{alias}' -ServerAddresses ({','.join(repr(s) for s in servers)})"
+            all_servers = servers + PROVIDERS_V6.get(provider, [])
+            ps = (f"Set-DnsClientServerAddress -InterfaceAlias '{alias}' -ServerAddresses "
+                  f"({','.join(repr(s) for s in all_servers)})")
         else:
             ps = f"Set-DnsClientServerAddress -InterfaceAlias '{alias}' -ResetServerAddresses"
-        return Fix("set_dns", title, f"Changes DNS for '{conn}' and clears the DNS cache.",
+        return Fix("set_dns", title, f"Changes DNS (IPv4 and IPv6) for '{conn}' and clears the DNS cache.",
                    [["powershell", "-NoProfile", "-Command", ps], [win_system_exe("ipconfig.exe"), "/flushdns"]],
                    admin=True)
     if not shutil.which("nmcli"):
         raise RuntimeError("DNS switching on Linux requires NetworkManager (nmcli).")
+    v6 = PROVIDERS_V6.get(provider, []) if provider else []
     if servers:
         mod = ["nmcli", "connection", "modify", conn, "ipv4.dns", " ".join(servers), "ipv4.ignore-auto-dns", "yes"]
     else:
         mod = ["nmcli", "connection", "modify", conn, "ipv4.dns", "", "ipv4.ignore-auto-dns", "no"]
-    return Fix("set_dns", title, f"Changes DNS for '{conn}' and reconnects it.",
+    # IPv6 DNS can only be set when the connection uses IPv6 (method auto, dhcp or manual)
+    method = run_cmd(["nmcli", "-g", "ipv6.method", "connection", "show", conn], timeout=15)[1].strip()
+    if method in ("auto", "dhcp", "manual"):
+        mod += ["ipv6.dns", " ".join(v6), "ipv6.ignore-auto-dns", "yes"] if v6 else \
+               ["ipv6.dns", "", "ipv6.ignore-auto-dns", "no"]
+    return Fix("set_dns", title, f"Changes DNS (IPv4 and IPv6) for '{conn}' and reconnects it.",
                [mod, ["nmcli", "connection", "up", conn]])
 
 

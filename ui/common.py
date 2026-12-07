@@ -196,6 +196,9 @@ class Table(ttk.Frame):
     def selected(self) -> list:
         return [self.data[i] for i in self.tree.selection() if i in self.data]
 
+    def autofit(self, max_width: int = 900) -> None:
+        autofit_columns(self.tree, list(self.tree["columns"]), max_width)
+
     def sort_by(self, col: str) -> None:
         desc = not self._sort_desc.get(col, False)
         self._sort_desc[col] = desc
@@ -216,6 +219,32 @@ class Table(ttk.Frame):
         for idx, (_, iid) in enumerate(rows):
             self.tree.move(iid, "", idx)
         restripe(self.tree)
+
+
+def autofit_columns(tree: ttk.Treeview, columns: list[str], max_width: int = 900, pad: int = 28) -> None:
+    """Widen each column to fit its heading and its longest value, so text is not cut off.
+    "#0" is the tree column (row labels). Columns only grow up to max_width; the table scrolls sideways beyond.
+    Call it after the rows are filled."""
+    import tkinter.font as tkfont
+    try:
+        spec = ttk.Style().lookup("Treeview", "font") or "TkDefaultFont"
+        font = tkfont.nametofont(spec) if isinstance(spec, str) and not spec.startswith("{") and " " not in spec \
+            else tkfont.Font(font=spec)
+    except (tk.TclError, RuntimeError):
+        font = tkfont.nametofont("TkDefaultFont")
+    rows = []
+    stack = list(tree.get_children(""))
+    while stack:
+        iid = stack.pop()
+        rows.append(iid)
+        stack.extend(tree.get_children(iid))
+    for col in columns:
+        texts = [tree.heading(col, "text")]
+        for iid in rows:
+            texts.append(str(tree.item(iid, "text")) if col == "#0" else str(tree.set(iid, col)))
+        want = min(max_width, max(font.measure(t) for t in texts) + pad)
+        # stretch=False: a stretchable column is squeezed to the table's width, which cut text off again
+        tree.column(col, width=max(want, int(tree.column(col, "width"))), stretch=False)
 
 
 class ScrollFrame(ttk.Frame):

@@ -72,10 +72,16 @@ def run_checks(log=None) -> list[Check]:
                             f"{human_size(u.free)} free of {human_size(u.total)} ({free_pct:.0f}%).",
                             None if status == OK else "clean_temp"))
 
-    uptime_days = (time.time() - psutil.boot_time()) / 86400
+    up = time.time() - psutil.boot_time()
+    uptime_days = up / 86400
+    if up < 3600:
+        since = f"{max(1, int(up // 60))} minute(s)"
+    elif up < 86400:
+        since = f"{int(up // 3600)} hour(s) {int(up % 3600 // 60)} minute(s)"
+    else:
+        since = f"{uptime_days:.1f} days"
     checks.append(Check("Uptime", OK if uptime_days < 14 else WARN,
-                        f"{uptime_days:.1f} days since last restart" +
-                        ("" if uptime_days < 14 else " - a restart is recommended.")))
+                        f"{since} since last restart" + ("." if uptime_days < 14 else " - a restart is recommended.")))
 
     if _pending_reboot():
         checks.append(Check("Pending restart", WARN, "Updates are waiting for a restart."))
@@ -119,13 +125,19 @@ def run_checks(log=None) -> list[Check]:
             rc, out = run_cmd(["systemctl", "--failed", "--no-legend", "--plain"])
             failed = [l.split()[0] for l in out.splitlines() if l.strip()] if rc == 0 else []
             if rc == 0:
-                checks.append(Check("System services", OK if not failed else WARN,
-                                    "All services running." if not failed else f"Failed: {', '.join(failed[:5])}",
-                                    None if not failed else "reset_failed"))
+                detail = "All services running." if not failed else f"Failed: {', '.join(failed[:5])}."
+                fix = None if not failed else "explain_failed"
+                if _freshclam_clash(failed):
+                    detail += (" The one-time ClamAV updater clashes with the clamav-freshclam service, which "
+                               "already keeps signatures up to date.")
+                    fix = "fix_freshclam_clash"
+                checks.append(Check("System services", OK if not failed else WARN, detail, fix))
         if shutil.which("journalctl"):
             rc, out = run_cmd(["journalctl", "-p", "3", "-b", "--no-pager", "-q"], timeout=60)
-            n = len([l for l in out.splitlines() if l.strip()])
-            checks.append(Check("Errors since boot", OK if n < 20 else WARN, f"{n} error entries in the system log."))
+            n = len([l for l in out.splitlines() if l.strip() and "No journal files" not in l
+                     and "insufficient permissions" not in l])
+            checks.append(Check("Errors since boot", OK if n < 20 else WARN, f"{n} error entries in the system log.",
+                                "view_errors" if n else None))
         if shutil.which("dpkg"):
             rc, out = run_cmd(["dpkg", "--audit"])
             checks.append(Check("Package integrity", OK if not out.strip() else FAIL,
@@ -134,7 +146,54 @@ def run_checks(log=None) -> list[Check]:
     return checks
 
 
+FRESHCLAM_ONCE = "clamav-freshclam-once.service"
+
+
+def _freshclam_clash(failed: list[str]) -> bool:
+    """The one-time updater fails while the clamav-freshclam service holds the same database lock."""
+    if FRESHCLAM_ONCE not in failed or not shutil.which("systemctl"):
+        return False
+    return run_cmd(["systemctl", "is-active", "clamav-freshclam.service"], timeout=10)[1].strip() == "active"
+
+
+def _failed_units() -> list[str]:
+    rc, out = run_cmd(["systemctl", "--failed", "--no-legend", "--plain"])
+    return [l.split()[0] for l in out.splitlines() if l.strip()] if rc == 0 else []
+
+
 # --------------------------------------------------------------------------- fixes
+def _explain_failed(log, cancel):
+    """Show why each failed service stopped: its status and its last log lines."""
+    units = _failed_units()
+    if not log:
+        return
+    if not units:
+        log("No failed services.")
+        return
+    for unit in units[:5]:
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        log(f"### {unit}")
+        for line in run_cmd(["systemctl", "status", unit, "--no-pager", "-n", "0"], timeout=20)[1].splitlines()[:8]:
+            log("  " + line.strip())
+        out = run_cmd(["journalctl", "-u", unit, "-n", "15", "--no-pager", "-q"], timeout=30)[1].strip()
+        for line in (out.splitlines() if out else ["(No log lines are readable without administrator rights.)"]):
+            log("  " + line.strip())
+    if _freshclam_clash(units):
+        log("Cause found: the clamav-freshclam service already updates the ClamAV signatures; the one-time "
+            "updater fails because the database is in use. Run 'Stop the duplicate ClamAV updater'.")
+    else:
+        log("If the cause is fixed, run 'Reset failed services' to clear the failed state.")
+
+
+def _view_errors(log, cancel):
+    rc, out = run_cmd(["journalctl", "-p", "3", "-b", "--no-pager", "-q", "-n", "40"], timeout=60)
+    if log:
+        log("Last error entries since the computer started (open Event Log for explanations):")
+        for line in out.splitlines() or ["None readable."]:
+            log("  " + line.strip())
+
+
 def _clean_temp(log, cancel):
     cutoff = time.time() - 24 * 3600
     freed, removed = 0, 0
@@ -197,12 +256,24 @@ def get_fixes() -> dict[str, Fix]:
         ]
     else:
         fixes += [
-            Fix("reset_failed", "Reset failed services", "Clears the failed state so services can restart.",
-                [["systemctl", "reset-failed"]], admin=True),
+            Fix("explain_failed", "Show why services failed", "Shows each failed service's status and last log "
+                "lines. Changes nothing.", python_fn=_explain_failed, for_check="System services", guide=True),
+            Fix("fix_freshclam_clash", "Stop the duplicate ClamAV updater", "Turns off the one-time ClamAV "
+                "updater (clamav-freshclam-once) that clashes with the clamav-freshclam service, and clears its "
+                "failed state. Signatures keep updating through clamav-freshclam.",
+                [["sh", "-c", "systemctl disable --now clamav-freshclam-once.timer 2>/dev/null; "
+                  "systemctl disable clamav-freshclam-once.service 2>/dev/null; "
+                  "systemctl reset-failed clamav-freshclam-once.service"]], admin=True, for_check="System services"),
+            Fix("reset_failed", "Reset failed services", "Clears the failed state of all services. Use it after "
+                "the cause is fixed; it does not fix the cause.", [["systemctl", "reset-failed"]], admin=True,
+                for_check="System services"),
+            Fix("view_errors", "View errors since start", "Lists the latest error entries from the system log.",
+                python_fn=_view_errors, guide=True),
             Fix("vacuum_journal", "Shrink system logs", "Removes system log entries older than 14 days.",
                 [["journalctl", "--vacuum-time=14d"]], admin=True),
         ]
         if shutil.which("apt-get"):
             fixes += [Fix("fix_packages", "Repair broken packages", "Completes interrupted installations.",
-                          [["dpkg", "--configure", "-a"], ["apt-get", "-f", "install", "-y"]], admin=True)]
+                          [["dpkg", "--configure", "-a"], ["apt-get", "-f", "install", "-y"]], admin=True,
+                          for_check="Package integrity")]
     return {f.id: f for f in fixes}

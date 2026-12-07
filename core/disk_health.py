@@ -1,8 +1,10 @@
 """Physical disk and volume health checks with repair actions."""
 from __future__ import annotations
 
+import glob
 import json
 import os
+import re
 import shutil
 
 from .checks import FAIL, INFO, OK, WARN, Check, Fix
@@ -11,7 +13,8 @@ from .platform_utils import (IS_WINDOWS, human_size, is_admin, ps_json, run_cmd,
 
 
 def _smartctl() -> str | None:
-    found = shutil.which("smartctl")
+    from .platform_utils import find_cmd
+    found = find_cmd("smartctl")
     if found:
         return found
     if IS_WINDOWS:
@@ -28,6 +31,33 @@ def _linux_disks() -> list[dict]:
                 and not d.get("name", "").startswith(("loop", "zram", "ram"))]
     except (json.JSONDecodeError, AttributeError):
         return []
+
+
+def _linux_temperature(name: str) -> float | None:
+    """Drive temperature from the kernel's sensor files (readable without administrator rights)."""
+    for pattern in (f"/sys/block/{name}/device/hwmon*/temp1_input", f"/sys/block/{name}/device/device/hwmon*/"
+                    "temp1_input", f"/sys/block/{name}/device/hwmon/hwmon*/temp1_input"):
+        for path in glob.glob(pattern):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    return int(fh.read().strip()) / 1000
+            except (OSError, ValueError):
+                continue
+    return None
+
+
+_FS_ERROR = re.compile(r"(EXT4-fs error|EXT4-fs \(.*\): error|BTRFS (error|critical)|XFS \(.*\): (Corruption|"
+                       r"metadata I/O error)|I/O error, dev|Buffer I/O error)", re.I)
+
+
+def _linux_fs_errors() -> list[str] | None:
+    """Kernel messages about file system or disk read/write errors since start; None if the log is unreadable."""
+    if not shutil.which("journalctl"):
+        return None
+    rc, out = run_cmd(["journalctl", "-k", "-b", "-p", "err", "--no-pager", "-q", "-o", "cat"], timeout=60)
+    if rc != 0 or "insufficient permissions" in out or "No journal files" in out:
+        return None
+    return [l.strip() for l in out.splitlines() if _FS_ERROR.search(l)]
 
 
 _STATUS = {"Healthy": OK, "Warning": WARN, "Unhealthy": FAIL}
@@ -82,11 +112,24 @@ def run_checks(log=None) -> list[Check]:
             checks.append(Check(f"Disk: /dev/{d['name']}", INFO,
                                 f"{(d.get('model') or '').strip()} {kind} {d.get('tran') or ''} {d.get('size')}",
                                 "smart_check" if _smartctl() else None))
+            temp = _linux_temperature(d["name"])
+            if temp is not None:
+                limit = 70 if d["name"].startswith("nvme") else 55
+                checks.append(Check(f"Temperature /dev/{d['name']}", OK if temp < limit else WARN,
+                                    f"{temp:.0f}°C" + ("." if temp < limit else
+                                                       f" - above {limit}°C; check airflow and dust.")))
         if not _smartctl():
-            checks.append(Check("SMART monitoring", WARN, "smartmontools is not installed; install it to read "
-                                "drive health (sudo apt install smartmontools)."))
+            checks.append(Check("SMART monitoring", WARN, "smartmontools is not installed, so drive health and "
+                                "wear cannot be read. Use 'Install smartmontools'.", "install_smartmontools"))
         else:
-            checks.append(Check("SMART health", INFO, "Run 'SMART health report' to read drive self-assessment."))
+            checks.append(Check("SMART health", INFO, "Run 'SMART health report' to read drive self-assessment.",
+                                "smart_check"))
+        fs = _linux_fs_errors()
+        if fs is not None:
+            checks.append(Check("File system errors", OK if not fs else FAIL,
+                                "None reported since the computer started." if not fs else
+                                f"{len(fs)} error(s) since start, for example: {fs[0][:140]}",
+                                None if not fs else "fsck_info"))
     return checks
 
 
@@ -132,9 +175,17 @@ def get_fixes() -> dict[str, Fix]:
                     "Run the health report afterwards to see the result.",
                     [["sh", "-c", "; ".join(f"{smart} -t short {d}" for d in devs)]], admin=True),
             ]
-        if shutil.which("fstrim"):
+        if shutil.which("fstrim") or os.path.exists("/usr/sbin/fstrim") or os.path.exists("/sbin/fstrim"):
             fixes.append(Fix("trim", "TRIM all SSDs", "Tells SSDs which blocks are free (improves speed and "
                              "lifespan).", [["fstrim", "-av"]], admin=True))
+        if not smart:
+            from .linux_tools import install_commands
+            try:
+                fixes.append(Fix("install_smartmontools", "Install smartmontools", "Installs the drive health "
+                                 "tool so this page can read health, wear and errors. Run the check again after.",
+                                 install_commands(["smartmontools"]), admin=True, for_check="SMART monitoring"))
+            except RuntimeError:
+                pass
 
         def _fsck_info(log, cancel):
             if log:
@@ -142,5 +193,5 @@ def get_fixes() -> dict[str, Fix]:
                 log("  1) Boot from a live USB, then run: sudo fsck -f /dev/<partition>")
                 log("  2) Or add 'fsck.mode=force' to the kernel line in GRUB for one boot.")
         fixes.append(Fix("fsck_info", "How to repair a Linux file system", "Shows safe repair steps.",
-                         python_fn=_fsck_info))
+                         python_fn=_fsck_info, for_check="File system errors", guide=True))
     return {f.id: f for f in fixes}

@@ -18,7 +18,8 @@ from core import long_paths
 from core.duplicates import export_xlsx as export_duplicates_xlsx, choose_keep, find_duplicates, in_program_folder, \
     index_files
 from core.malware import Allowlist, ClamAV, Defender, quick_scan_locations, scan_unknown_files
-from core.platform_utils import (APP_NAME, IS_LINUX, IS_WINDOWS, Cancelled, NeedsAdmin, app_data_dir, human_size,
+from core.platform_utils import (APP_NAME, IS_LINUX, IS_WINDOWS, AuthCancelled, Cancelled, NeedsAdmin, app_data_dir,
+                                 human_size,
                                  is_admin, is_protected, open_location, open_url_or_file,
                                  relaunch_as_admin)
 from core import security, self_update, state, settings as settings_store
@@ -99,7 +100,8 @@ class App(tk.Tk):
         if IS_WINDOWS and not is_admin():
             ttk.Button(bar, text="Restart as Administrator", command=self.restart_admin).pack(side=tk.RIGHT)
         ThemedLabel(bar, "ok" if is_admin() else "info", size=10, bold=True,
-                    text="✔ Admin" if is_admin() else "ℹ User").pack(side=tk.RIGHT, padx=14)
+                    text="✔ Running as: administrator" if is_admin() else "ℹ Running as: standard user").pack(
+            side=tk.RIGHT, padx=14)
         self.theme_var = tk.StringVar(value={"system": "Follow System"}.get(self.theme_mode,
                                                                           self.theme_mode.capitalize()))
         combo = ttk.Combobox(bar, textvariable=self.theme_var, values=["Follow System", "Light", "Dark"],
@@ -168,7 +170,8 @@ class App(tk.Tk):
             "autoruns": pages_protect.AutorunsPage(content, self),
             "connections": pages_protect.ConnectionsPage(content, self),
             "system": ChecksTab(content, self, system_health, "System Health", "system",
-                                "Resources, updates, protection and Windows component integrity."),
+                                "Resources, updates, protection and Windows component integrity." if IS_WINDOWS
+                                else "Resources, restarts, services, system log errors and package integrity."),
             "disk": ChecksTab(content, self, disk_health, "Disk Health", "disk",
                               "Drive health, temperature, wear and file system condition."),
             "network": ChecksTab(content, self, network, "Network", "network",
@@ -362,7 +365,7 @@ class App(tk.Tk):
             def finish():
                 self.busy = False
                 took = self.activity.elapsed()
-                self.activity.stop("cancel" if isinstance(error, Cancelled) else
+                self.activity.stop("cancel" if isinstance(error, (Cancelled, AuthCancelled)) else
                                    "ok" if error is None else "fail")
                 self.status_lbl.bold = False
                 self.status_lbl._apply()
@@ -371,6 +374,9 @@ class App(tk.Tk):
                 if isinstance(error, Cancelled):
                     self.status_var.set(f"{title}: cancelled.")
                     self.log(f"{title} cancelled.")
+                elif isinstance(error, AuthCancelled):
+                    self.status_var.set(f"{title}: cancelled at the password prompt.")
+                    self.log(f"{title}: {error}")
                 elif isinstance(error, NeedsAdmin):
                     self.status_var.set("Administrator rights required.")
                     resume = ["--install-clamav"] if str(error) == "Install ClamAV" else None
@@ -444,6 +450,8 @@ class App(tk.Tk):
             self.log(f"Log saved to {path}")
 
     def confirm_fix(self, fix: Fix) -> bool:
+        if fix.guide:
+            return True  # shows steps or opens settings; changes nothing
         notes = []
         if fix.admin:
             notes.append("Requires administrator rights.")
@@ -469,7 +477,8 @@ class App(tk.Tk):
 
         def done(_r):
             self.log(f"{fix.title} finished." + (" Restart the computer to complete it." if fix.reboot else ""))
-            state.record_action("Repair", fix.title)
+            if not fix.guide:
+                state.record_action("Repair", fix.title)
             if on_done:
                 on_done()
         self.run_task(fix.title, lambda c: execute_fix(fix, self.log, c), done)
@@ -1655,7 +1664,9 @@ class ChecksTab(ttk.Frame):
         super().__init__(parent, padding=(4, 4, 4, 0))
         self.app, self.module, self.title, self.key = app, module, title, key
         self.fix_by_row: dict[str, str] = {}
+        self.check_by_row: dict[str, object] = {}
         self.fixes: dict[str, Fix] = {}
+        self.last_checks: list = []
         head = app.page_header(self, title, subtitle)
         ttk.Button(head, text=f"Run {title.lower()} check", style="Accent.TButton",
                    command=self.run_checks).place(relx=1.0, rely=0.5, anchor="e")
@@ -1673,41 +1684,71 @@ class ChecksTab(ttk.Frame):
             box.pack(side=tk.LEFT, padx=16)
             self.rating_lbl = ThemedLabel(box, "muted", size=12, bold=True, text="Not checked yet")
             self.rating_lbl.pack(anchor=tk.W)
-            MutedLabel(box, text="Score out of 100. Each OK check counts fully, each review item half.").pack(
-                anchor=tk.W)
+            MutedLabel(box, text="Score out of 100. Each OK check counts fully, each review item half. "
+                       "Accepted risks count as reviewed.").pack(anchor=tk.W)
 
         body = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
         body.pack(fill=tk.BOTH, expand=True)
 
         left = ttk.Frame(body)
-        self.tree = ttk.Treeview(left, columns=("status", "detail"), selectmode="browse", height=5)
+        table = ttk.Frame(left)
+        self.tree = ttk.Treeview(table, columns=("status", "detail"), selectmode="browse", height=5)
         register_tree(self.tree)
         self.tree.heading("#0", text="Check", anchor=tk.W)
-        self.tree.column("#0", width=200)
+        self.tree.column("#0", width=220, stretch=False)
         self.tree.heading("status", text="Status", anchor=tk.W)
         self.tree.column("status", width=120, stretch=False)
         self.tree.heading("detail", text="Details", anchor=tk.W)
         self.tree.column("detail", width=440)
-        self.tree.pack(fill=tk.BOTH, expand=True)
+        xsb = ttk.Scrollbar(table, orient=tk.HORIZONTAL, command=self.tree.xview)
+        self.tree.configure(xscrollcommand=xsb.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        xsb.grid(row=1, column=0, sticky="ew")
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
+        table.pack(fill=tk.BOTH, expand=True)
         rf = ttk.Frame(left)
-        rf.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 4), before=self.tree)
-        self.rec_btn = ttk.Button(rf, text="Apply recommended fix", style="Accent.TButton",
+        rf.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 4), before=table)
+        btns = ttk.Frame(rf)
+        btns.pack(side=tk.LEFT, anchor=tk.N)
+        self.rec_btn = ttk.Button(btns, text="Apply recommended fix", style="Accent.TButton",
                                   command=self.apply_recommended, state=tk.DISABLED)
-        self.rec_btn.pack(side=tk.LEFT)
-        self.rec_var = tk.StringVar(value="Select a row with a warning to see its recommended fix.")
-        MutedLabel(rf, textvariable=self.rec_var, wraplength=620, justify=tk.LEFT).pack(side=tk.LEFT, padx=10)
+        self.rec_btn.pack(anchor=tk.W)
+        self.accept_btn = None
+        if key == "security":
+            self.accept_btn = ttk.Button(btns, text="Mark as accepted risk", command=self.toggle_accepted,
+                                         state=tk.DISABLED)
+            self.accept_btn.pack(anchor=tk.W, pady=(6, 0))
+        self.rec_var = tk.StringVar(value="Run the check, then select a row to see its details and recommended fix.")
+        rec_lbl = MutedLabel(rf, textvariable=self.rec_var, wraplength=620, justify=tk.LEFT)
+        rec_lbl.pack(side=tk.LEFT, padx=10, fill=tk.X, expand=True)
+        rec_lbl.bind("<Configure>", lambda e: rec_lbl.configure(wraplength=max(200, e.width - 4)))
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         body.add(left, weight=3)
 
         right = card(body, 12)
         ttk.Label(right, text="Repair tools", style="Section.TLabel").pack(anchor=tk.W, pady=(0, 6))
-        self.actions = ttk.Treeview(right, show="tree", selectmode="browse", height=10)
-        self.actions.column("#0", width=280)
-        self.actions.pack(fill=tk.BOTH, expand=True)
+        self.tools_note = tk.StringVar(value="")
+        note_lbl = MutedLabel(right, textvariable=self.tools_note, style="Muted.TLabel", wraplength=280,
+                              justify=tk.LEFT)
+        note_lbl.pack(fill=tk.X)
+        note_lbl.bind("<Configure>", lambda e: note_lbl.configure(wraplength=max(150, e.width - 4)))
+        tools = ttk.Frame(right)
+        tools.pack(fill=tk.BOTH, expand=True)
+        self.actions = ttk.Treeview(tools, show="tree", selectmode="browse", height=10)
+        self.actions.column("#0", width=280, stretch=True)
+        asb = ttk.Scrollbar(tools, orient=tk.HORIZONTAL, command=self.actions.xview)
+        self.actions.configure(xscrollcommand=asb.set)
+        self.actions.grid(row=0, column=0, sticky="nsew")
+        asb.grid(row=1, column=0, sticky="ew")
+        tools.rowconfigure(0, weight=1)
+        tools.columnconfigure(0, weight=1)
         self.actions.bind("<<TreeviewSelect>>", self._on_action_select)
         self.action_desc = tk.StringVar(value="Select a tool to see what it does.")
-        MutedLabel(right, textvariable=self.action_desc, style="Muted.TLabel", wraplength=280,
-                  justify=tk.LEFT).pack(fill=tk.X, pady=8)
+        desc_lbl = MutedLabel(right, textvariable=self.action_desc, style="Muted.TLabel", wraplength=280,
+                              justify=tk.LEFT)
+        desc_lbl.pack(fill=tk.X, pady=8)
+        desc_lbl.bind("<Configure>", lambda e: desc_lbl.configure(wraplength=max(150, e.width - 4)))
         ttk.Button(right, text="Run selected tool", command=self.run_action).pack(anchor=tk.E)
         body.add(right, weight=1)
         app.on_theme(self._apply_palette)
@@ -1717,32 +1758,53 @@ class ChecksTab(ttk.Frame):
         for status in (OK, WARN, FAIL, INFO):
             self.tree.tag_configure(status, foreground=p[status.lower()])
 
-    def _load_fixes(self) -> None:
+    def _load_fixes(self, checks=None) -> None:
+        """List the repair tools. After a check, a tool made for one check is listed only while that check
+        needs attention; general tools are always listed."""
         try:
             self.fixes = self.module.get_fixes()
         except Exception as exc:
             self.app.log(f"{self.title}: could not load repair tools: {exc}")
             self.fixes = {}
+        needing = None if checks is None else {c.name for c in checks if c.status in (WARN, FAIL)}
         self.actions.delete(*self.actions.get_children())
+        hidden = 0
         for fid, f in self.fixes.items():
-            self.actions.insert("", tk.END, iid=fid, text=f.title + ("   [admin]" if f.admin else ""))
+            if needing is not None and f.for_check and f.for_check not in needing:
+                hidden += 1
+                continue
+            self.actions.insert("", tk.END, iid=fid, text=f.title)
+        from ui.common import autofit_columns
+        autofit_columns(self.actions, ["#0"], max_width=700)
+        self.tools_note.set(f"{hidden} tool(s) for checks that are already OK are hidden." if hidden else "")
 
     def run_checks(self) -> None:
         self.tree.delete(*self.tree.get_children())
         self.app.run_task(f"{self.title} check", lambda c: self.module.run_checks(self.app.log), self.show)
 
     def show(self, checks) -> None:
-        self._load_fixes()
+        checks = [c for c in checks if c.name != "Security score"]  # shown in the score panel instead
+        self.last_checks = checks
+        self._load_fixes(checks)
         self.tree.delete(*self.tree.get_children())
         self.fix_by_row.clear()
+        self.check_by_row.clear()
         counts = {OK: 0, WARN: 0, FAIL: 0, INFO: 0}
+        first_issue = None
         for n, c in enumerate(checks):
-            iid = self.tree.insert("", tk.END, text=c.name, values=(STATUS_TEXT.get(c.status, c.status), c.detail),
+            status_text = "✔  Accepted" if getattr(c, "accepted", False) else STATUS_TEXT.get(c.status, c.status)
+            iid = self.tree.insert("", tk.END, text=c.name, values=(status_text, c.detail),
                                    tags=(c.status,) + (("odd",) if n % 2 else ()))
+            self.check_by_row[iid] = c
             counts[c.status] = counts.get(c.status, 0) + 1
             if c.fix_id and c.fix_id in self.fixes:
                 self.fix_by_row[iid] = c.fix_id
+            if first_issue is None and c.status in (FAIL, WARN):
+                first_issue = iid
             self.app.log(f"[{c.status}] {c.name}: {c.detail}")
+        from ui.common import autofit_columns
+        self.tree.column("detail", width=440)
+        autofit_columns(self.tree, ["#0", "detail"], max_width=1400)
         self.summary.set(f"{counts[OK]} OK · {counts[WARN]} warning(s) · {counts[FAIL]} problem(s)")
         level, value, detail = summarize_checks(checks)
         if self.key == "security":
@@ -1754,36 +1816,81 @@ class ChecksTab(ttk.Frame):
             self.rating_lbl.configure(text=f"{STATUS_BADGE[{'ok': OK, 'warn': WARN, 'fail': FAIL}[role]]} · {rating}")
             self.rating_lbl.set_role(role)
         self.app.dashboard.set_card(self.key, level, value, detail)
+        if first_issue:  # show the first problem's recommended fix straight away
+            self.tree.selection_set(first_issue)
+            self.tree.see(first_issue)
+        else:
+            self._on_select()
 
     def _on_select(self, _e=None) -> None:
         sel = self.tree.selection()
+        c = self.check_by_row.get(sel[0]) if sel else None
         fid = self.fix_by_row.get(sel[0]) if sel else None
+        lines = [f"{c.name}: {c.detail}"] if c else []
         if fid:
-            self.rec_btn.configure(state=tk.NORMAL)
-            self.rec_var.set(f"Recommended: {self.fixes[fid].title}. {self.fixes[fid].description}")
+            f = self.fixes[fid]
+            self.rec_btn.configure(state=tk.NORMAL, text="Show the steps" if f.guide else "Apply recommended fix")
+            lines.append(f"Recommended: {f.title}. {f.description}")
         else:
-            self.rec_btn.configure(state=tk.DISABLED)
-            self.rec_var.set("No fix needed for this item." if sel else "")
+            self.rec_btn.configure(state=tk.DISABLED, text="Apply recommended fix")
+            if c is not None and c.status in (WARN, FAIL):
+                lines.append("No automatic fix for this item.")
+            elif c is not None:
+                lines.append("No fix needed for this item.")
+        if self.accept_btn is not None:
+            if c is not None and getattr(c, "accepted", False):
+                self.accept_btn.configure(state=tk.NORMAL, text="Remove accepted risk")
+            elif c is not None and c.status == WARN:
+                self.accept_btn.configure(state=tk.NORMAL, text="Mark as accepted risk")
+            else:
+                self.accept_btn.configure(state=tk.DISABLED, text="Mark as accepted risk")
+        self.rec_var.set("\n".join(lines) if lines else
+                         "Run the check, then select a row to see its details and recommended fix.")
+
+    def toggle_accepted(self) -> None:
+        sel = self.tree.selection()
+        c = self.check_by_row.get(sel[0]) if sel else None
+        if c is None:
+            return
+        if getattr(c, "accepted", False):
+            security.set_accepted(c.name, False)
+            self.app.log(f"'{c.name}' is no longer an accepted risk.")
+        else:
+            if not messagebox.askyesno(APP_NAME, f"Keep '{c.name}' as it is?\n\n{c.detail}\n\nIt will count as "
+                                       "reviewed in the score. You can undo this any time with 'Remove accepted "
+                                       "risk'."):
+                return
+            security.set_accepted(c.name, True)
+            state.record_action("Security", f"Accepted risk: {c.name}", c.detail)
+            self.app.log(f"'{c.name}' marked as an accepted risk.")
+        self.run_checks()
+
+    def _after_fix(self) -> None:
+        """Check again after a repair tool, so the page shows whether it worked."""
+        self.after(500, self.run_checks)
 
     def apply_recommended(self) -> None:
         sel = self.tree.selection()
         fid = self.fix_by_row.get(sel[0]) if sel else None
         if fid:
-            self.app.run_fix(self.fixes[fid])
+            fix = self.fixes[fid]
+            self.app.run_fix(fix, on_done=None if fix.guide or fix.reboot else self._after_fix)
 
     def _on_action_select(self, _e=None) -> None:
         sel = self.actions.selection()
         if sel and sel[0] in self.fixes:
             f = self.fixes[sel[0]]
-            self.action_desc.set(f.description + ("\nRequires administrator rights." if f.admin else "") +
-                                 ("\nRestart required afterwards." if f.reboot else ""))
+            self.action_desc.set(f.description + ("\nShows steps or opens settings only." if f.guide else "") +
+                                 ("\nRequires administrator rights (you will be asked for your password)."
+                                  if f.admin else "") + ("\nRestarts the computer." if f.reboot else ""))
 
     def run_action(self) -> None:
         sel = self.actions.selection()
         if not sel or sel[0] not in self.fixes:
             messagebox.showinfo(APP_NAME, "Select a tool from the list first.")
             return
-        self.app.run_fix(self.fixes[sel[0]])
+        fix = self.fixes[sel[0]]
+        self.app.run_fix(fix, on_done=None if fix.guide or fix.reboot else self._after_fix)
 
 
 # =============================================================================== entry point

@@ -231,8 +231,10 @@ class DnsSpeedPage(ttk.Frame):
             MutedLabel(box, text=label, style="Muted.TLabel").pack(anchor=tk.W)
             self.speed_vals[key] = v
         self.speed_note = tk.StringVar(value="")
-        MutedLabel(speed, textvariable=self.speed_note, style="Muted.TLabel").grid(row=2, column=0, columnspan=3,
-                                                                                  sticky="w", pady=(8, 0))
+        speed_lbl = MutedLabel(speed, textvariable=self.speed_note, style="Muted.TLabel", wraplength=900,
+                               justify=tk.LEFT)
+        speed_lbl.grid(row=2, column=0, columnspan=4, sticky="we", pady=(8, 0))
+        speed_lbl.bind("<Configure>", lambda e: speed_lbl.configure(wraplength=max(300, e.width - 4)))
         ttk.Button(speed, text="Run speed test", style="Accent.TButton", command=self.speed_test).grid(
             row=0, column=3, rowspan=2, sticky="e")
         speed.columnconfigure(3, weight=1)
@@ -255,11 +257,14 @@ class DnsSpeedPage(ttk.Frame):
         self.table.pack(fill=tk.BOTH, expand=True)
         b = ttk.Frame(dns)
         b.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0), before=self.table)
-        MutedLabel(b, text="Lower response time = faster browsing. Quad9 and Cloudflare Family also block known "
-                  "malicious sites.", style="Muted.TLabel").pack(side=tk.LEFT)
+        self.rec_note = tk.StringVar(value="Lower response time = faster browsing. Quad9 and Cloudflare Family also "
+                                     "block known malicious sites.")
         ttk.Button(b, text="Use automatic DNS", command=lambda: self.set_dns(None)).pack(side=tk.RIGHT)
         ttk.Button(b, text="Use selected provider", style="Accent.TButton", command=self.use_selected).pack(
             side=tk.RIGHT, padx=6)
+        note = MutedLabel(b, textvariable=self.rec_note, style="Muted.TLabel", wraplength=600, justify=tk.LEFT)
+        note.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        note.bind("<Configure>", lambda e: note.configure(wraplength=max(200, e.width - 4)))
 
     def on_show(self) -> None:
         if self._dns_loaded:
@@ -268,14 +273,23 @@ class DnsSpeedPage(ttk.Frame):
         import threading
 
         def worker():
-            text = "Current DNS: " + (", ".join(netperf.current_dns_servers()) or "unknown")
+            text = netperf.describe_current()
             self.app.ui(lambda: self.dns_current.set(text))
         threading.Thread(target=worker, daemon=True).start()
 
     def _show_speed(self, r: dict) -> None:
         for k, lbl in self.speed_vals.items():
             lbl.configure(text=f"{r.get(k, '–')}")
-        self.speed_note.set(f"Measured {r.get('time', '')} against {r.get('server', '')}, jitter {r.get('jitter_ms')} ms.")
+        note = f"Measured {r.get('time', '')} against {r.get('server', '')}, jitter {r.get('jitter_ms')} ms."
+        try:
+            ping, jitter = float(r.get("ping_ms") or 0), float(r.get("jitter_ms") or 0)
+        except (TypeError, ValueError):
+            ping = jitter = 0
+        if ping > 100 or jitter > 30:
+            note += ("  ⚠ High " + ("latency" if ping > 100 else "") + (" and " if ping > 100 and jitter > 30 else "")
+                     + ("jitter" if jitter > 30 else "") + ": calls and games may lag. Test again later or on "
+                     "another connection to compare.")
+        self.speed_note.set(note)
 
     def speed_test(self) -> None:
         def done(r):
@@ -287,11 +301,33 @@ class DnsSpeedPage(ttk.Frame):
     def benchmark(self) -> None:
         def done(results):
             self.table.clear()
+            best = netperf.recommend(results)
+            current_row = next((r for r in results if r["provider"].startswith("Current")), None)
+            current_name = netperf.provider_of(current_row["servers"]) if current_row else ""
+            best_iid = None
             for r in results:
-                self.table.add((r["provider"], ", ".join(r["servers"]),
-                                f"{r['median_ms']:.0f} ms" if r["median_ms"] is not None else "No response",
-                                r["failures"]), r)
-            self.dns_current.set("Current DNS: " + (", ".join(netperf.current_dns_servers()) or "unknown"))
+                name = r["provider"]
+                if name.startswith("Current") and current_name:
+                    name += f" = {current_name}"
+                if r is best:
+                    name += "   ★ Recommended"
+                iid = self.table.add((name, ", ".join(r["servers"]),
+                                      f"{r['median_ms']:.0f} ms" if r["median_ms"] is not None else "No response",
+                                      r["failures"]), r, tags=("recommended",) if r is best else ())
+                if r is best:
+                    best_iid = iid
+            self.table.tree.tag_configure("recommended", font=(self.app.font_family, 10, "bold"))
+            self.table.autofit()
+            self.dns_current.set(netperf.describe_current())
+            if best is None:
+                self.rec_note.set("No provider answered every test. Keep your current DNS.")
+            elif best["provider"].startswith("Current") or best["provider"] == current_name:
+                self.rec_note.set("Recommended: keep your current DNS. It is the fastest for your connection.")
+            else:
+                self.rec_note.set(f"Recommended: {best['provider']} ({best['median_ms']:.0f} ms, no failures). "
+                                  "It is selected: click 'Use selected provider' to switch.")
+                self.table.tree.selection_set(best_iid)
+                self.table.tree.see(best_iid)
         self.app.run_task("DNS benchmark", lambda c: netperf.benchmark(self.app.log, c), done)
 
     def use_selected(self) -> None:
@@ -307,8 +343,11 @@ class DnsSpeedPage(ttk.Frame):
         except Exception as exc:
             messagebox.showerror(APP_NAME, str(exc))
             return
-        self.app.run_fix(fix, on_done=lambda: self.dns_current.set(
-            "Current DNS: " + (", ".join(netperf.current_dns_servers()) or "unknown")))
+        def refresh():
+            text = netperf.describe_current()
+            self.dns_current.set(text)
+            self.app.log(text)
+        self.app.run_fix(fix, on_done=lambda: self.after(2500, refresh))
 
 
 # =============================================================================== live monitor

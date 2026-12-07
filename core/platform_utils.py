@@ -28,6 +28,10 @@ class Cancelled(Exception):
     """Raised when the user cancels a running task."""
 
 
+class AuthCancelled(Exception):
+    """Raised when the user closes the administrator password window (pkexec exit code 126)."""
+
+
 # --------------------------------------------------------------------------- paths
 LEGACY_DATA_NAMES = ("SySentinel", "SysSentinel")  # earlier names of the app data folder, newest first
 _data_root: Optional[str] = None
@@ -166,6 +170,20 @@ def relaunch_as_admin(extra_args: Optional[list[str]] = None) -> bool:
         exe, args = sys.executable, [os.path.abspath(sys.argv[0])] + passthrough
     rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, subprocess.list2cmdline(args), None, 1)
     return rc > 32
+
+
+def find_cmd(name: str) -> Optional[str]:
+    """Full path of a program, also looking in the system folders (/usr/sbin, /sbin) that are not on a normal
+    user's PATH on Debian. Tools such as ufw live there, so shutil.which() alone reports them as missing."""
+    found = shutil.which(name)
+    if found:
+        return found
+    if not IS_WINDOWS:
+        for folder in ("/usr/sbin", "/sbin", "/usr/local/sbin"):
+            cand = os.path.join(folder, name)
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                return cand
+    return None
 
 
 def wrap_privileged(cmds: list[list[str]]) -> list[str]:
