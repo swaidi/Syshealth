@@ -313,17 +313,32 @@ def powershell(script: str, timeout: Optional[float] = 180) -> tuple[int, str]:
 
 
 def ps_json(script: str, timeout: Optional[float] = 180) -> list[dict]:
-    rc, out = powershell(f"{script} | ConvertTo-Json -Depth 4 -Compress", timeout)
+    # Trim the script first: Windows PowerShell 5.1 rejects a line that starts with "|", so a script ending in
+    # a line break made the whole query fail and every result from it was lost.
+    rc, out = powershell(f"{script.strip()} | ConvertTo-Json -Depth 4 -Compress", timeout)
     out = out.strip()
     if not out:
         return []
+    data = None
     start = min([i for i in (out.find("["), out.find("{")) if i >= 0], default=-1)
-    if start < 0:
+    if start >= 0:
+        try:
+            data = json.loads(out[start:])
+        except json.JSONDecodeError:
+            data = None
+    if data is None:
+        # error or warning text printed before the result: the compressed JSON is one line of its own
+        for line in reversed(out.splitlines()):
+            line = line.strip()
+            if line[:1] in ("{", "["):
+                try:
+                    data = json.loads(line)
+                    break
+                except json.JSONDecodeError:
+                    continue
+    if data is None:
         return []
-    try:
-        data = _unwrap_ps(json.loads(out[start:]))
-    except json.JSONDecodeError:
-        return []
+    data = _unwrap_ps(data)
     return data if isinstance(data, list) else [data]
 
 

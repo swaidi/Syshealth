@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 from dataclasses import dataclass
 
-from .checks import FAIL, OK, Check, Fix
+from .checks import FAIL, INFO, OK, Check, Fix
 from .platform_utils import IS_WINDOWS, find_cmd, ps_json, run_cmd, win_system_exe
 
 FIX_ID = "enable_firewall"
@@ -17,6 +17,7 @@ class Status:
     installed: bool            # Linux: ufw (or firewalld) is installed
     off_profiles: list[str]    # Windows: profiles where Windows Firewall is off
     third_party: list[str]     # Windows: other firewall products registered in Windows Security
+    known: bool = True         # False: the status could not be read
 
 
 def _ufw_enabled() -> bool:
@@ -40,8 +41,8 @@ def status() -> Status:
     if IS_WINDOWS:
         script = (
             "$r = [ordered]@{}; "
-            "$r.Off = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object { -not $_.Enabled } | "
-            "ForEach-Object { \"$($_.Name)\" }); "
+            "$p = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue); $r.Count = $p.Count; "
+            "$r.Off = @($p | Where-Object { -not $_.Enabled } | ForEach-Object { \"$($_.Name)\" }); "
             "$r.Other = @(Get-CimInstance -Namespace root\\SecurityCenter2 -ClassName FirewallProduct "
             "-ErrorAction SilentlyContinue | ForEach-Object { \"$($_.displayName)\" }); [pscustomobject]$r")
         rows = ps_json(script)
@@ -51,6 +52,8 @@ def status() -> Status:
         off = [off] if isinstance(off, str) else list(off)
         other = [other] if isinstance(other, str) else list(other)
         other = [o for o in other if o and "windows" not in o.lower()]
+        if not r.get("Count"):  # no answer, or no profiles read: unknown, never "on"
+            return Status([], True, [], other, known=False)
         return Status(["Windows Firewall"] if not off else [], True, off, other)
     active = []
     ufw = find_cmd("ufw")
@@ -65,6 +68,11 @@ def check() -> Check:
     """One firewall check used by every page."""
     s = status()
     if IS_WINDOWS:
+        if not s.known:
+            if s.third_party:
+                return Check("Firewall", OK, f"Protected by {', '.join(s.third_party)}.")
+            return Check("Firewall", INFO, "Could not read the firewall status. Check it in Windows Security > "
+                         "Firewall & network protection.")
         if not s.off_profiles:
             return Check("Firewall", OK, "Windows Firewall is on for all profiles.")
         if s.third_party:

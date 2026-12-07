@@ -71,7 +71,10 @@ try { $v = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftVolumeEncrypt
       -Filter "DriveLetter='$env:SystemDrive'" -ErrorAction Stop; $r.BitLocker = [int]$v.ProtectionStatus }
 catch { $r.BitLocker = $null }
 $mp = Get-MpComputerStatus -ErrorAction SilentlyContinue
-if ($mp) { $r.RealTime = $mp.RealTimeProtectionEnabled; $r.Tamper = $mp.IsTamperProtected; $r.SigAge = $mp.AntivirusSignatureAge }
+if ($mp) { $r.RealTime = $mp.RealTimeProtectionEnabled; $r.Tamper = $mp.IsTamperProtected; $r.SigAge = $mp.AntivirusSignatureAge
+           $r.Mode = "$($mp.AMRunningMode)" }
+$r.AV = @(Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue |
+          ForEach-Object { "$($_.displayName)" })
 $r.FirewallOff = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object { -not $_.Enabled } | ForEach-Object { "$($_.Name)" })
 try { $r.SMB1 = [bool](Get-SmbServerConfiguration -ErrorAction Stop).EnableSMB1Protocol } catch { $r.SMB1 = $null }
 try { $r.PartStyle = "$((Get-Disk -Number (Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction Stop).DiskNumber -ErrorAction Stop).PartitionStyle)" } catch { $r.PartStyle = $null }
@@ -83,8 +86,16 @@ $r.Guest = if ($g) { [bool]$g.Enabled } else { $null }
     rows = ps_json(script)
     r = rows[0] if rows else {}
 
-    # Antivirus
-    if r.get("RealTime") is None:
+    # Antivirus. On company laptops another antivirus (for example CrowdStrike Falcon) is often the main
+    # protection and Microsoft Defender stands by in passive mode: that is protected, not "off".
+    av = r.get("AV") or []
+    av = [av] if isinstance(av, str) else list(av)
+    others = list(dict.fromkeys(a for a in av if a and "defender" not in a.lower()))  # some register twice
+    passive = "passive" in str(r.get("Mode") or "").lower()
+    if not r.get("RealTime") and others:
+        checks.append(Check("Antivirus", OK, f"Protected by {', '.join(others)}" +
+                            (" (Microsoft Defender in passive mode)." if passive else ".")))
+    elif r.get("RealTime") is None:
         checks.append(Check("Antivirus", WARN, "Microsoft Defender status unavailable (another antivirus may be "
                             "active).", "open_defender"))
     elif r.get("RealTime"):
