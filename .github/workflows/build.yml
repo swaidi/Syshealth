@@ -1,0 +1,101 @@
+# Builds SysHealth for Windows and Linux on GitHub's computers.
+#
+# - Every push to a "fixes/..." branch: test builds only. Download them from the run's page
+#   (Actions tab > the run > Artifacts) to test before a release.
+# - "Run workflow" on main (Actions tab > Build > Run workflow): builds both, then creates a DRAFT release
+#   v<VERSION> with RELEASE_NOTES.md as its text. Nobody is offered the update until you open the draft on
+#   GitHub and click "Publish release".
+#
+# The Linux program is built on Ubuntu 22.04 so it also runs on older Linux versions
+# (Debian 12 and newer, Ubuntu 22.04 and newer, Linux Mint 21 and newer, Fedora 36 and newer).
+name: Build
+
+on:
+  push:
+    branches: ["fixes/**"]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Create a draft release from main"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        shell: cmd
+        run: build_windows.bat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SysHealth-windows
+          if-no-files-found: error
+          path: |
+            dist/SysHealth.exe
+            dist/SysHealthCLI.exe
+            dist/SHA256SUMS-windows.txt
+
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Tk
+        run: sudo apt-get update && sudo apt-get install -y tk8.6 libtk8.6 libtcl8.6
+      - name: Build
+        run: bash build_linux.sh
+      - name: Check the program starts
+        run: |
+          ldd --version | head -1
+          ./dist/SysHealthCLI --help > /dev/null && echo "SysHealthCLI starts"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SysHealth-linux
+          if-no-files-found: error
+          path: |
+            dist/SysHealth
+            dist/SysHealthCLI
+            dist/SHA256SUMS-linux.txt
+
+  release:
+    needs: [windows, linux]
+    if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(python3 -c "import re;print(re.search(r'VERSION = \"([^\"]+)\"', open('core/version.py').read()).group(1))")
+          echo "Version: $VERSION"
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            echo "::error::Release v$VERSION already exists. Raise VERSION in core/version.py first."
+            exit 1
+          fi
+          test -s RELEASE_NOTES.md || { echo "::error::RELEASE_NOTES.md is missing or empty."; exit 1; }
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" \
+            --title "SysHealth $VERSION" --notes-file RELEASE_NOTES.md \
+            dist/SysHealth.exe dist/SysHealthCLI.exe dist/SHA256SUMS-windows.txt \
+            dist/SysHealth dist/SysHealthCLI dist/SHA256SUMS-linux.txt
+          echo "Draft release v$VERSION created. Open it on GitHub and click 'Publish release' when ready."

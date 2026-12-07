@@ -60,11 +60,14 @@ This covers SysHealth itself only; other installed apps are handled on the App U
 
 ### Publishing a new version
 
-1. The repository is set in `core/self_update.py`: `DEFAULT_REPO = "swaidi/SysHealth"`. It must stay public so the app can read its releases.
-2. Raise `VERSION` in `core/version.py` (for example `2.4.0`).
-3. Build: `.\build_windows.bat` on Windows and `./build_linux.sh` on Linux.
-4. On GitHub, create a release with the tag `v2.4.0`. Write the release notes as short bullet points; the first ten lines appear in the update prompt.
-5. Attach the files from `dist`: `SysHealth.exe`, `SysHealthCLI.exe`, `SHA256SUMS-windows.txt` and, for Linux, `SysHealth`, `SysHealthCLI`, `SHA256SUMS-linux.txt`. Keep these names unchanged.
+Builds are made on GitHub (`.github/workflows/build.yml`):
+
+1. **Test builds:** every push to a `fixes/...` branch builds both programs. Download them from the run on the **Actions** tab (section *Artifacts*) and test before releasing.
+2. **Prepare the release on `main`:** raise `VERSION` in `core/version.py` (for example `2.4.0`) and write the user-facing changes in `RELEASE_NOTES.md` as short bullet points; the first ten lines appear in the update prompt.
+3. **Build and draft:** on the **Actions** tab, open **Build** and click **Run workflow** on `main`. It builds the Windows and Linux programs (the Linux one on Ubuntu 22.04, so it runs on older Linux versions too) and creates a **draft** release `v2.4.0` with all six files and their checksums.
+4. **Publish:** open the draft under **Releases**, check it, and click **Publish release**. Only then are users offered the update.
+
+The repository is set in `core/self_update.py` (`DEFAULT_REPO = "swaidi/SysHealth"`) and must stay public so the app can read its releases. Building by hand still works: `.\build_windows.bat` on Windows and `./build_linux.sh` on Linux, then attach `SysHealth.exe`, `SysHealthCLI.exe`, `SHA256SUMS-windows.txt`, `SysHealth`, `SysHealthCLI` and `SHA256SUMS-linux.txt` to the release with these names unchanged.
 
 ## Feedback and problem reports
 
