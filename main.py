@@ -1463,7 +1463,7 @@ class MalwareTab(ttk.Frame):
             self.app.log("Targets: " + "; ".join(targets))
             if engines["clam"]:
                 self.app.set_status("ClamAV scanning…")
-                results += self.clam.scan(targets, self.app.log, cancel)
+                results += self.clam.scan(targets, self.app.log, cancel, self.app.set_status)
             if engines["def"]:
                 self.app.set_status("Microsoft Defender scanning…")
                 results += self.defender.scan(targets, self.app.log, cancel)

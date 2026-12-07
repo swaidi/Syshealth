@@ -264,8 +264,9 @@ def run_cmd(cmd: list[str], timeout: Optional[float] = 120, stdin_text: Optional
 
 
 def run_stream(cmd: list[str], on_line: LogFn = None, cancel: Optional[threading.Event] = None,
-               stdin_text: Optional[str] = None) -> tuple[int, str]:
-    """Run a command, forwarding each output line to on_line. Supports cancellation."""
+               stdin_text: Optional[str] = None, keep_output: bool = True) -> tuple[int, str]:
+    """Run a command, forwarding each output line to on_line. Supports cancellation.
+    keep_output=False: do not collect the lines (for commands that print one line per file)."""
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.PIPE if stdin_text else subprocess.DEVNULL,
@@ -297,7 +298,8 @@ def run_stream(cmd: list[str], on_line: LogFn = None, cancel: Optional[threading
             text = text.split("\r")[-1]
         text = text.strip()
         if text:
-            lines.append(text)
+            if keep_output:
+                lines.append(text)
             if on_line:
                 on_line(text)
     rc = proc.wait()
