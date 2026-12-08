@@ -13,7 +13,7 @@ from core import (app_updates, changes, cheatsheet, cleanup, connections, disk_h
 from core.checks import FAIL, WARN, execute_fix
 from core.disk_usage import analyze as analyze_space
 from core.duplicates import find_duplicates, index_files
-from core.malware import Allowlist, ClamAV, Defender, quick_scan_locations, scan_unknown_files
+from core.malware import QUICK_RECENT_DAYS, Allowlist, ClamAV, Defender, quick_scan_locations, scan_unknown_files
 from core.platform_utils import IS_LINUX, IS_WINDOWS, Cancelled, NeedsAdmin, human_size
 from core.quarantine import Quarantine
 
@@ -183,7 +183,8 @@ def cmd_malware(args) -> int:
     clam, defender, results = ClamAV(), Defender(), []
     if "clamav" in engines:
         if clam.installed():
-            results += clam.scan(targets, Out.quiet, CANCEL)
+            results += clam.scan(targets, Out.quiet, CANCEL, None,
+                                 None if args.paths else QUICK_RECENT_DAYS)
         else:
             Out.quiet("ClamAV is not installed (run: clamav install). Skipping.")
     if "defender" in engines and IS_WINDOWS and defender.installed():
@@ -551,7 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--yes", action="store_true")
     sp = add("malware", cmd_malware, "scan for malware and unknown programs")
     sp.add_argument("paths", nargs="*")
-    sp.add_argument("--quick", action="store_true", help="scan high-risk folders (default when no path given)")
+    sp.add_argument("--quick", action="store_true", help="scan high-risk folders; ClamAV checks files changed in the last 30 days (default when no path given)")
     sp.add_argument("--engines", help="comma list: clamav,defender,unknown")
     sp = add("signatures", cmd_signatures, "update antivirus signatures")
     sp.add_argument("action", choices=["update"])

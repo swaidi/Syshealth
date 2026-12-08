@@ -23,7 +23,7 @@ Credit: A.T.Grep
 ### Protect
 | Page | What it does |
 |---|---|
-| Malware Scan | ClamAV (auto-installed for your OS) and Microsoft Defender, plus a check for unknown, unsigned or disguised programs. Shows each engine's signature version, publication date and source, and reminds you when signatures are more than 3 days old (remind in 6 or 12 hours, or dismiss for 24 hours). |
+| Malware Scan | ClamAV (auto-installed for your OS) and Microsoft Defender, plus a check for unknown, unsigned or disguised programs. Shows each engine's signature version, publication date and source, and reminds you when signatures are more than 3 days old (remind in 6 or 12 hours, or dismiss for 24 hours). Quick scan: ClamAV checks the files changed in the last 30 days in Downloads, Desktop and Temp, plus all startup folders. Progress shows a percentage and the time left. |
 | Quarantine | AES-encrypted vault for detected files. Restore or delete permanently. |
 | Security | Score out of 100: antivirus, tamper protection, firewall, UAC, BitLocker, Secure Boot, TPM, SMBv1, Remote Desktop, auto sign-in, Guest account, SmartScreen (Linux: firewall, LUKS, Secure Boot, auto-updates, SSH). One-click hardening. |
 | Startup Apps | Programs that start at sign-in, with publisher. Enable or disable without deleting anything. |

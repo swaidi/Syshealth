@@ -17,7 +17,7 @@ from core.checks import FAIL, INFO, OK, WARN, Fix, execute_fix
 from core import long_paths
 from core.duplicates import export_xlsx as export_duplicates_xlsx, choose_keep, find_duplicates, in_program_folder, \
     index_files
-from core.malware import Allowlist, ClamAV, Defender, quick_scan_locations, scan_unknown_files
+from core.malware import QUICK_RECENT_DAYS, Allowlist, ClamAV, Defender, quick_scan_locations, scan_unknown_files
 from core.platform_utils import (APP_NAME, IS_LINUX, IS_WINDOWS, AuthCancelled, Cancelled, NeedsAdmin, app_data_dir,
                                  human_size,
                                  is_admin, is_protected, open_location, open_url_or_file,
@@ -1337,7 +1337,7 @@ class MalwareTab(ttk.Frame):
         scan.pack(fill=tk.X, pady=(10, 0))
         ttk.Label(scan, text="Scope", style="Section.TLabel").grid(row=0, column=0, sticky="nw", padx=(0, 16))
         self.scope = tk.StringVar(value="quick")
-        ttk.Radiobutton(scan, text="Quick scan (Downloads, Desktop, Temp, Startup)", variable=self.scope,
+        ttk.Radiobutton(scan, text=f"Quick scan (files changed in the last {QUICK_RECENT_DAYS} days in Downloads, Desktop, Temp; all of Startup)", variable=self.scope,
                         value="quick").grid(row=0, column=1, sticky="w")
         ttk.Radiobutton(scan, text="Selected drives / folders", variable=self.scope, value="custom").grid(
             row=1, column=1, sticky="w", pady=(6, 0))
@@ -1479,7 +1479,8 @@ class MalwareTab(ttk.Frame):
             self.app.log("Targets: " + "; ".join(targets))
             if engines["clam"]:
                 self.app.set_status("ClamAV scanning…")
-                results += self.clam.scan(targets, self.app.log, cancel, self.app.set_status)
+                results += self.clam.scan(targets, self.app.log, cancel, self.app.set_status,
+                                          QUICK_RECENT_DAYS if quick else None)
             if engines["def"]:
                 self.app.set_status("Microsoft Defender scanning…")
                 results += self.defender.scan(targets, self.app.log, cancel)
