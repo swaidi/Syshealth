@@ -20,6 +20,7 @@ Run from a terminal. From source, replace `SysHealthCLI` with `python cli.py`.
 | `SysHealthCLI events --days 7` | Summarize serious event-log errors from the last 7 days. |
 | `SysHealthCLI changes --days 14` | Timeline of app installs, updates, new services, drivers and restarts. |
 | `SysHealthCLI report` | Save a snapshot of all latest results (state.json) for dashboards. |
+| `SysHealthCLI dashboard --open` | Open the browser dashboard (a read-only page of the latest results). |
 
 ## Disk space
 

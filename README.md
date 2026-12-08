@@ -99,10 +99,18 @@ cli.py       command line                        → same core, same state.json
 
 Every feature publishes its latest result to `state.json`, and SysHealth's own actions are appended to `history.jsonl`. A dashboard (the built-in one or a future external one) only needs to read these files, so its content and design can change without touching the core.
 
+### Browser dashboard
+
+A separate, read-only page of the latest results: status by area, the maintenance schedule and recent SysHealth actions. Open it with **Open browser dashboard** on the Dashboard page, or `SysHealthCLI dashboard --open`. SysHealth rewrites `dashboard.html` after every result or action, and the page refreshes itself every minute while open. It works offline and follows the system's light or dark mode.
+
+The design comes from `assets/dashboard_template.html`. To change it without a new SysHealth version, copy that file into the data folder below as `dashboard_template.html` and edit it; keep the line containing `__SYSHEALTH_DATA__`, which SysHealth replaces with the data. Delete your copy to return to the built-in design.
+
 | File | Windows | Linux |
 |---|---|---|
 | App data folder | `%LOCALAPPDATA%\SysHealth` | `~/.local/share/SysHealth` |
 | Latest results (including the maintenance schedule) | `state.json` | `state.json` |
+| Browser dashboard (written after every result or action) | `dashboard.html` | `dashboard.html` |
+| Your own dashboard design (optional) | `dashboard_template.html` | `dashboard_template.html` |
 | Action history | `history.jsonl` | `history.jsonl` |
 | Settings | `settings.json` | `settings.json` |
 | Quarantine, ClamAV signatures | `quarantine\`, `clamav-db\` | `quarantine/`, `clamav-db/` |
@@ -119,7 +127,7 @@ Every feature publishes its latest result to `state.json`, and SysHealth's own a
 5. Build both executables: `Ctrl+Shift+B`, or in the activated terminal:
    ```powershell
    python -m PyInstaller --noconfirm --clean --onefile --windowed --icon assets/syshealth.ico --add-data assets:assets --name SysHealth main.py
-   python -m PyInstaller --noconfirm --clean --onefile --console --icon assets/syshealth.ico --name SysHealthCLI cli.py
+   python -m PyInstaller --noconfirm --clean --onefile --console --icon assets/syshealth.ico --add-data assets/dashboard_template.html:assets --name SysHealthCLI cli.py
    ```
    Output: `dist\SysHealth.exe` and `dist\SysHealthCLI.exe`.
 

@@ -47,6 +47,12 @@ def publish(section: str, level: str, value: str, detail: str = "", data: Option
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(st, fh, indent=2, ensure_ascii=False, default=str)
         os.replace(tmp, state_path())
+    _refresh_dashboard()
+
+
+def _refresh_dashboard() -> None:
+    from . import dashboard_page  # the separate browser dashboard (dashboard.html)
+    dashboard_page.write_quietly()
 
 
 def get(section: str) -> Optional[dict]:
@@ -67,6 +73,7 @@ def record_action(category: str, action: str, detail: str = "", items: Optional[
         with open(history_path(), "a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
         _trim_history()
+    _refresh_dashboard()
 
 
 def _trim_history(max_lines: int = 5000) -> None:

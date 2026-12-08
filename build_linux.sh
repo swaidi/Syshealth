@@ -12,7 +12,7 @@ if [ -z "${VIRTUAL_ENV:-}" ]; then
 fi
 python -m pip install -r requirements.txt
 python -m PyInstaller --noconfirm --clean --onefile --windowed --icon assets/syshealth.ico --add-data assets:assets --name SysHealth main.py
-python -m PyInstaller --noconfirm --clean --onefile --console --icon assets/syshealth.ico --name SysHealthCLI cli.py
+python -m PyInstaller --noconfirm --clean --onefile --console --icon assets/syshealth.ico --add-data assets/dashboard_template.html:assets --name SysHealthCLI cli.py
 cp CHEATSHEET.md dist/
 # Checksums for the GitHub release; SysHealth uses them to verify downloaded updates.
 (cd dist && sha256sum SysHealth SysHealthCLI > SHA256SUMS-linux.txt)

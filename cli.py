@@ -498,6 +498,23 @@ def cmd_report(args) -> int:
     return EXIT_OK
 
 
+def cmd_dashboard(args) -> int:
+    from core import dashboard_page
+    from core.platform_utils import open_url_or_file
+    path = dashboard_page.write()
+    if not path:
+        print("The dashboard template is missing or has no data marker.", file=sys.stderr)
+        return EXIT_FOUND
+    if Out.json_mode:
+        emit({"dashboard": path, "template": dashboard_page.template_path()})
+    else:
+        print(f"Dashboard: {path}")
+        print(f"Template:  {dashboard_page.template_path()}")
+    if args.open:
+        open_url_or_file(path)
+    return EXIT_OK
+
+
 # =============================================================================== parser
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog=cheatsheet.CMD, description="SysHealth command line. "
@@ -589,6 +606,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--yes", action="store_true")
     sp = add("report", cmd_report, "show or export the latest results")
     sp.add_argument("--out")
+    sp = add("dashboard", cmd_dashboard, "write the browser dashboard (dashboard.html)")
+    sp.add_argument("--open", action="store_true", help="also open it in the browser")
     return p
 
 

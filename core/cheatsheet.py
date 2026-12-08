@@ -20,6 +20,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         ("{cmd} events --days 7", "Summarize serious event-log errors from the last 7 days."),
         ("{cmd} changes --days 14", "Timeline of app installs, updates, new services, drivers and restarts."),
         ("{cmd} report", "Save a snapshot of all latest results (state.json) for dashboards."),
+        ("{cmd} dashboard --open", "Open the browser dashboard (a read-only page of the latest results)."),
     ]),
     ("Disk space", [
         ("{cmd} large D:\\ --top 30", "Largest files and folders on drive D:."),

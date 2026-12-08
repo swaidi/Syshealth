@@ -645,6 +645,7 @@ class DashboardPage(ttk.Frame):
         ttk.Button(actions, text="Analyze cleanup",
                    command=lambda: (app.show_page("cleanup"), app.pages["cleanup"].analyze())).pack(
             side=tk.LEFT, padx=8)
+        ttk.Button(actions, text="Open browser dashboard", command=self.open_browser_dashboard).pack(side=tk.RIGHT)
 
         scroll = ScrollFrame(self, app)
         scroll.pack(fill=tk.BOTH, expand=True)
@@ -782,6 +783,21 @@ class DashboardPage(ttk.Frame):
             self._show(key, level, value, detail, dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
         if key != "maintenance" and hasattr(self, "_sched_widgets"):
             self.after(500, self.refresh_schedule)
+
+    def open_browser_dashboard(self) -> None:
+        """The separate read-only dashboard (core/dashboard_page.py), opened in the default browser."""
+        from core import dashboard_page
+        try:
+            path = dashboard_page.write()
+        except OSError as exc:
+            path = None
+            self.app.log(f"Could not write the browser dashboard: {exc}")
+        if not path:
+            messagebox.showerror(APP_NAME, "The browser dashboard could not be created: its template is missing "
+                                 "or has no data marker.")
+            return
+        self.app.log(f"Browser dashboard: {path} (design from {dashboard_page.template_path()})")
+        open_url_or_file(path)
 
     def quick_scan(self) -> None:
         self.app.show_page("malware")
